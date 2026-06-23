@@ -86,14 +86,44 @@ Script:\n{script[:5000]}
 
 
 def validate_script(requirement: Dict[str, str], script: str) -> Dict[str, object]:
+
+    # Gemini available -> Gemini decides
+    if ai_status().get("ready"):
+        ai = _gemini_review(requirement, script)
+        severity = ai.get("severity", "INFO").upper()
+
+        if severity in CRITICAL:
+            return _res(
+                False,
+                "AI_CRITICAL_REJECTION",
+                ai.get("reason", "Critical Gemini rejection."),
+                ai.get("feedback", "Regenerate the test."),
+                ai,
+            )
+
+        category = (
+            "ACCEPTED_WITH_AI_FEEDBACK"
+            if severity in {"MAJOR", "MINOR"}
+            else "ACCEPTED"
+        )
+
+        return _res(
+            True,
+            category,
+            f"Accepted by Agent C. Gemini severity={severity}.",
+            ai.get("feedback", ""),
+            ai,
+        )
+
+    # Gemini unavailable -> Static fallback
     ok, category, reason, feedback = _static(requirement, script)
+
     if not ok:
         return _res(False, category, reason, feedback)
 
-    ai = _gemini_review(requirement, script)
-    severity = ai.get("severity", "INFO").upper()
-    if severity in CRITICAL:
-        return _res(False, "AI_CRITICAL_REJECTION", ai.get("reason", "Critical Gemini rejection."), ai.get("feedback", "Regenerate the test."), ai)
-
-    category = "ACCEPTED_WITH_AI_FEEDBACK" if severity in {"MAJOR", "MINOR"} else "ACCEPTED"
-    return _res(True, category, f"Accepted by Agent C. Gemini severity={severity}.", ai.get("feedback", ""), ai)
+    return _res(
+        True,
+        "STATIC_ACCEPTED",
+        "Gemini unavailable. Accepted using static validation.",
+        "",
+    )
