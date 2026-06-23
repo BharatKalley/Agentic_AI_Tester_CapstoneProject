@@ -15,8 +15,8 @@ CLEANABLE_OUTPUT_DIRS = [
 ]
 
 REPORT_FILES_TO_REFRESH = [
-    "MASTER_DEMO_REPORT.md",
-    "master_report.json",
+    "FINAL_REPORT.md",
+    "final_report.json",
     "workflow.log",
 ]
 

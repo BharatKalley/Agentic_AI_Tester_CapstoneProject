@@ -2,156 +2,69 @@
 from __future__ import annotations
 
 import re
-from typing import Dict
-
+from typing import Dict, Tuple
 from src.utils.ai_client import ai_status, extract_code, invoke_ai
+from src.utils.logger import logger
 
 IMPORT = "import { test, expect } from '@playwright/test';"
 
 
-def _safe_name(req: Dict[str, str]) -> str:
-    return re.sub(r"[`\n\r]+", " ", f"{req.get('id')} {req.get('feature')}" ).strip()
+def _name(req: Dict[str, str]) -> str:
+    return re.sub(r"[`\n\r]+", " ", f"{req.get('id')} {req.get('feature')}").strip()
 
 
-def _template(req: Dict[str, str]) -> str | None:
-    endpoint = str(req.get("endpoint") or "/").rstrip("/") or "/"
+def _meta(by: str, status: Dict[str, object], reason: str) -> Dict[str, object]:
+    return {"generated_by": by, "generator_provider": status.get("provider"), "generator_model": status.get("model"), "ai_ready": status.get("ready"), "ai_reason": reason}
+
+
+def _template(req: Dict[str, str]) -> str:
+    ep = str(req.get("endpoint") or "/").rstrip("/") or "/"
     rid = str(req.get("id", "")).upper()
-    text = " ".join(str(req.get(k, "")) for k in ("feature", "scenario", "expected")).lower()
-    name = _safe_name(req)
-
+    text, name = " ".join(str(req.get(k, "")) for k in ("feature", "scenario", "expected")).lower(), _name(req)
     if rid.startswith("NFR"):
-        return f"""{IMPORT}
+        body = f"await page.goto('{ep}');\n  await expect(page.locator('body')).toBeVisible();\n  await expect(page.locator('body')).not.toBeEmpty();"
+    elif ep == "/":
+        body = "await page.goto('/');\n  await expect(page.getByRole('heading', { name: 'Welcome to the-internet' })).toBeVisible();\n  await expect(page.getByRole('heading', { name: 'Available Examples' })).toBeVisible();\n  await expect(page.getByRole('link', { name: 'Checkboxes' })).toHaveAttribute('href', '/checkboxes');\n  await expect(page.getByRole('link', { name: 'Form Authentication' })).toHaveAttribute('href', '/login');"
+    elif ep == "/checkboxes" or "checkbox" in text:
+        body = "await page.goto('/checkboxes');\n  const boxes = page.locator('#checkboxes input[type=\"checkbox\"]');\n  await expect(boxes).toHaveCount(2);\n  await boxes.nth(0).check();\n  await expect(boxes.nth(0)).toBeChecked();\n  await boxes.nth(1).uncheck();\n  await expect(boxes.nth(1)).not.toBeChecked();"
+    elif ep == "/login" or "authentication" in text or "login" in text:
+        invalid = "invalid" in text or "error" in text
+        user, pwd = ("wrong", "wrong") if invalid else ("tomsmith", "SuperSecretPassword!")
+        assertion = "await expect(page.locator('#flash')).toContainText('Your username is invalid!');" if invalid else "await expect(page).toHaveURL(/.*\\/secure$/);\n  await expect(page.locator('#flash')).toContainText('You logged into a secure area!');"
+        body = f"await page.goto('/login');\n  await page.locator('#username').fill('{user}');\n  await page.locator('#password').fill('{pwd}');\n  await page.getByRole('button', {{ name: /login/i }}).click();\n  {assertion}"
+    elif ep == "/dropdown":
+        body = "await page.goto('/dropdown');\n  await page.locator('#dropdown').selectOption('1');\n  await expect(page.locator('#dropdown')).toHaveValue('1');\n  await page.locator('#dropdown').selectOption('2');\n  await expect(page.locator('#dropdown')).toHaveValue('2');"
+    elif ep == "/javascript_alerts":
+        body = "await page.goto('/javascript_alerts');\n  page.once('dialog', async dialog => { expect(dialog.message()).toContain('I am a JS Alert'); await dialog.accept(); });\n  await page.getByRole('button', { name: 'Click for JS Alert' }).click();\n  await expect(page.locator('#result')).toHaveText('You successfully clicked an alert');"
+    else:
+        body = f"await page.goto('{ep}');\n  await expect(page.locator('body')).toBeVisible();\n  await expect(page.locator('h1, h2').first()).toBeVisible();"
+    return f"{IMPORT}\n\ntest('{name}', async ({{ page }}) => {{\n  {body}\n}});\n"
 
-test('{name} - manual/structural NFR evidence', async ({{ page }}) => {{
-  await page.goto('{endpoint}');
-  await expect(page.locator('body')).toBeVisible();
-  await expect(page.locator('body')).not.toBeEmpty();
-}});
-"""
-    if endpoint == "/":
-        return f"""{IMPORT}
 
-test('{name}', async ({{ page }}) => {{
-  await page.goto('/');
-  await expect(page.getByRole('heading', {{ name: 'Welcome to the-internet' }})).toBeVisible();
-  await expect(page.getByRole('heading', {{ name: 'Available Examples' }})).toBeVisible();
-  await expect(page.getByRole('link', {{ name: 'Checkboxes' }})).toHaveAttribute('href', '/checkboxes');
-  await expect(page.getByRole('link', {{ name: 'Form Authentication' }})).toHaveAttribute('href', '/login');
-}});
-"""
-    if endpoint == "/checkboxes" or "checkbox" in text:
-        return f"""{IMPORT}
+def generate_playwright_script_with_metadata(req: Dict[str, str], feedback: str = "") -> Tuple[str, Dict[str, object]]:
+    req_id, status, script = str(req.get("id") or "UNKNOWN"), ai_status(False), ""
+    logger.info("[Agent B] AI Status | enabled=%s ready=%s model=%s reason=%s", status.get("enabled"), status.get("ready"), status.get("model"), status.get("reason"))
+    meta = _meta("Template", status, str(status.get("reason")))
+    if status.get("ready"):
+        try:
+            prompt = f"""Generate one executable Playwright TypeScript test. Return ONLY code.
+Requirement: {req}
+Agent C feedback: {feedback or 'None'}
+Rules: use {IMPORT}; use page.goto(endpoint path only); stable locators; no markdown; no waitForTimeout."""
+            script = extract_code(invoke_ai(prompt))
+            meta = _meta("Gemini", status, "Generated successfully by Gemini")
+            logger.info("[Agent B] %s generated by Gemini", req_id)
+        except Exception as exc:
+            meta = _meta("Template", status, f"Gemini generation failed: {exc}")
+            logger.warning("[Agent B] %s Gemini failed; using template. Reason=%s", req_id, exc)
+    script = extract_code(script or _template(req))
+    missing = [x for x in ("@playwright/test", "test(", "page.goto", "expect(") if x not in script]
+    if missing:
+        script, meta = extract_code(_template(req)), _meta("Template", status, f"Fallback used because output missed: {missing}")
+    if any(x not in script for x in ("@playwright/test", "test(", "page.goto", "expect(")):
+        raise ValueError("Agent B returned invalid Playwright code")
+    return script, meta
 
-test('{name}', async ({{ page }}) => {{
-  await page.goto('/checkboxes');
-  await expect(page.getByRole('heading', {{ name: 'Checkboxes' }})).toBeVisible();
-  const boxes = page.locator('#checkboxes input[type="checkbox"]');
-  await expect(boxes).toHaveCount(2);
-  await boxes.nth(0).check();
-  await expect(boxes.nth(0)).toBeChecked();
-  await boxes.nth(1).uncheck();
-  await expect(boxes.nth(1)).not.toBeChecked();
-}});
-"""
-    if endpoint == "/login" or "authentication" in text or "login" in text:
-        if "invalid" in text or "error" in text:
-            return f"""{IMPORT}
-
-test('{name}', async ({{ page }}) => {{
-  await page.goto('/login');
-  await page.locator('#username').fill('wrong');
-  await page.locator('#password').fill('wrong');
-  await page.getByRole('button', {{ name: /login/i }}).click();
-  await expect(page.locator('#flash')).toContainText('Your username is invalid!');
-}});
-"""
-        return f"""{IMPORT}
-
-test('{name}', async ({{ page }}) => {{
-  await page.goto('/login');
-  await expect(page.getByRole('heading', {{ name: 'Login Page' }})).toBeVisible();
-  await page.locator('#username').fill('tomsmith');
-  await page.locator('#password').fill('SuperSecretPassword!');
-  await page.getByRole('button', {{ name: /login/i }}).click();
-  await expect(page).toHaveURL(/.*\\/secure$/);
-  await expect(page.locator('#flash')).toContainText('You logged into a secure area!');
-  await expect(page.getByRole('heading', {{ name: 'Secure Area', exact: true }})).toBeVisible();
-}});
-"""
-    if endpoint == "/dropdown":
-        return f"""{IMPORT}
-
-test('{name}', async ({{ page }}) => {{
-  await page.goto('/dropdown');
-  await expect(page.getByRole('heading', {{ name: 'Dropdown List' }})).toBeVisible();
-  await page.locator('#dropdown').selectOption('1');
-  await expect(page.locator('#dropdown')).toHaveValue('1');
-  await page.locator('#dropdown').selectOption('2');
-  await expect(page.locator('#dropdown')).toHaveValue('2');
-}});
-"""
-    if endpoint == "/javascript_alerts":
-        return f"""{IMPORT}
-
-test('{name}', async ({{ page }}) => {{
-  await page.goto('/javascript_alerts');
-  page.once('dialog', async dialog => {{ expect(dialog.message()).toContain('I am a JS Alert'); await dialog.accept(); }});
-  await page.getByRole('button', {{ name: 'Click for JS Alert' }}).click();
-  await expect(page.locator('#result')).toHaveText('You successfully clicked an alert');
-}});
-"""
-    # Generic executable page-load test for unknown endpoints from new SRS documents.
-    return f"""{IMPORT}
-
-test('{name}', async ({{ page }}) => {{
-  await page.goto('{endpoint}');
-  await expect(page.locator('body')).toBeVisible();
-  await expect(page.locator('h1, h2').first()).toBeVisible();
-}});
-"""
 
 def generate_playwright_script(requirement: Dict[str, str], feedback: str = "") -> str:
-    script = ""
-
-    if ai_status()["ready"]:
-        prompt = f"""
-Generate one executable Playwright TypeScript test. Return ONLY code.
-Requirement: {requirement}
-Agent C feedback: {feedback or 'None'}
-
-Rules:
-- Use: {IMPORT}
-- Use page.goto(endpoint path only)
-- Use stable locators
-- No markdown
-- No waitForTimeout
-- Must be executable Playwright TypeScript
-"""
-        try:
-            script = extract_code(invoke_ai(prompt))
-        except Exception:
-            script = ""
-
-    # Fallback to template only if AI is unavailable or failed
-    if not script:
-        script = _template(requirement)
-
-    script = extract_code(script or "")
-
-    missing = [
-        x for x in ["@playwright/test", "test(", "page.goto", "expect("]
-        if x not in script
-    ]
-
-    if missing:
-        # Final fallback: use safe template if AI output was invalid
-        script = extract_code(_template(requirement) or "")
-        missing = [
-            x for x in ["@playwright/test", "test(", "page.goto", "expect("]
-            if x not in script
-        ]
-
-    if missing:
-        raise ValueError(f"Agent B returned invalid Playwright code. Missing: {missing}")
-
-    return script
+    return generate_playwright_script_with_metadata(requirement, feedback)[0]

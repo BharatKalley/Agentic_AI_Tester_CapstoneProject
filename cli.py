@@ -24,7 +24,7 @@ def main():
         f"passed={s.get('passed', 0)}, "
         f"failed={s.get('failed', 0)}"
     )
-    print("Final report: reports/MASTER_DEMO_REPORT.md")
+    print("Final report: reports/FINAL_REPORT.md")
 
 
 if __name__ == "__main__":

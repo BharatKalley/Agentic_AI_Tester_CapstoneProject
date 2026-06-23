@@ -1,167 +1,111 @@
-"""Agent A: extract complete testable requirements from an SRS PDF."""
+"""Agent A: extract testable FR/NFR requirements from an SRS PDF."""
 from __future__ import annotations
 
-import ast
-import json
-import os
-import re
+import ast, json, os, re
 from typing import Dict, List
-
 from src.rag.langchain_rag import build_retriever, normalize_requirement_json, read_pdf_text, retrieve_context
 from src.utils.ai_client import ai_status, invoke_ai
 
-REQ_ID_RE = re.compile(r"\b((?:FR|NFR)-[A-Z0-9]+-\d{2,3})\b", re.I)
-URL_RE = re.compile(r"(?:https?://)?(?:www\.)?[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:/[\w./-]*)?")
-PATH_RE = re.compile(r"(?<!:)\B/[a-zA-Z0-9_/-]+/?")
+REQ_RE = re.compile(r"\b((?:FR|NFR)-[A-Z0-9]+-\d{2,3})\b", re.I)
+URL_RE = re.compile(r"(?:https?://)?(?:www\.)?[\w.-]+\.[A-Za-z]{2,}(?:/[\w./-]*)?")
+PATH_RE = re.compile(r"(?<!:)\B/[A-Za-z0-9_/-]+/?")
+HEADING_RE = re.compile(r"\s\d+(?:\.\d+){1,3}\s+[A-Z][A-Za-z0-9 /&_-]{3,90}\s*\(/[^)]*\)", re.I)
+KEYS = ("id", "type", "feature", "scenario", "actions", "expected", "endpoint", "base_url")
+
+
+def _clean(x: object, rid: str = "") -> str:
+    s = re.sub(r"\s+", " ", str(x or "")).strip()
+    for m in REQ_RE.finditer(s):
+        if rid and m.group(1).upper() != rid.upper() and m.start() > 20:
+            s = s[:m.start()]
+            break
+    h = HEADING_RE.search(s)
+    return (s[:h.start()] if h and h.start() > 80 else s).strip(" -–—:;,.")
 
 
 def _base_url(text: str) -> str:
     m = re.search(r"Site Base URL\s*:\s*([^\n\r]+)", text, re.I)
-    raw = m.group(1).strip() if m else ""
-    if not raw:
-        urls = [u for u in URL_RE.findall(text) if "." in u]
-        raw = urls[0] if urls else os.getenv("BASE_URL", "https://the-internet.herokuapp.com")
-    raw = raw.strip().strip(".,;)")
-    if not raw.startswith(("http://", "https://")):
-        raw = "https://" + raw
-    return raw.rstrip("/")
+    raw = m.group(1).strip() if m else next((u for u in URL_RE.findall(text) if "." in u), os.getenv("BASE_URL", "https://the-internet.herokuapp.com"))
+    raw = raw.strip(".,;)")
+    return (raw if raw.startswith(("http://", "https://")) else "https://" + raw).rstrip("/")
 
 
-def _path_near(block: str) -> str:
-    paths = PATH_RE.findall(block)
-    return paths[0].rstrip("/") or "/" if paths else "/"
+def _path(text: str) -> str:
+    paths = PATH_RE.findall(text)
+    return paths[0].rstrip("/") if paths and paths[0] != "/" else "/"
 
 
-def _classify_type(req_id: str) -> str:
-    return "Non-Functional" if req_id.upper().startswith("NFR") else "Functional"
+def _rtype(rid: str) -> str:
+    return "Non-Functional" if rid.upper().startswith("NFR") else "Functional"
 
 
-def _feature_from_text(block: str, endpoint: str) -> str:
-    if endpoint and endpoint != "/":
-        return endpoint.strip("/").replace("_", " ").replace("-", " ").title()
-    m = re.search(r"(?:feature|page|example)\s+([A-Za-z][A-Za-z0-9 _/-]{2,60})", block, re.I)
+def _feature(text: str, ep: str) -> str:
+    if ep != "/":
+        return ep.strip("/").replace("_", " ").replace("-", " ").title()
+    m = re.search(r"(?:feature|page|example)\s+([A-Za-z][A-Za-z0-9 _/-]{2,60})", text, re.I)
     return m.group(1).strip().title() if m else "Home Page"
 
 
-def _fallback_requirements(text: str) -> List[Dict[str, str]]:
-    base = _base_url(text)
-    results: List[Dict[str, str]] = []
-    matches = list(REQ_ID_RE.finditer(text))
+def _fallback(text: str) -> List[Dict[str, str]]:
+    base, matches, rows = _base_url(text), list(REQ_RE.finditer(text)), []
     for i, m in enumerate(matches):
-        start = m.start()
-        end = matches[i + 1].start() if i + 1 < len(matches) else min(len(text), start + 1600)
-        block = re.sub(r"\s+", " ", text[start:end]).strip()
         rid = m.group(1).upper()
-        endpoint = _path_near(block)
-        expected = block[:500]
-        results.append({
-            "id": rid,
-            "type": _classify_type(rid),
-            "feature": _feature_from_text(block, endpoint),
-            "scenario": block[:260],
-            "actions": "Use the browser UI actions described by this requirement.",
-            "expected": expected,
-            "endpoint": endpoint,
-            "base_url": base,
-        })
-
-    # If an SRS has no formal IDs, still extract core paths from the navigation table.
-    if not results:
-        seen = set()
-        for path in PATH_RE.findall(text):
-            endpoint = path.rstrip("/") or "/"
-            if endpoint in seen:
-                continue
-            seen.add(endpoint)
-            req_num = len(results) + 1
-            results.append({
-                "id": f"FR-AUTO-{req_num:02d}",
-                "type": "Functional",
-                "feature": _feature_from_text("", endpoint),
-                "scenario": f"Verify the {endpoint} example page is reachable and behaves as described in the SRS.",
-                "actions": f"Navigate to {endpoint} and interact with visible controls where applicable.",
-                "expected": f"The {endpoint} page loads with meaningful heading/content and required UI controls.",
-                "endpoint": endpoint,
-                "base_url": base,
-            })
-        if not results:
-            results.append({
-                "id": "FR-HOME-01", "type": "Functional", "feature": "Home Page",
-                "scenario": "Verify the application home page loads.", "actions": "Open root URL.",
-                "expected": "Home page displays a heading and available examples.", "endpoint": "/", "base_url": base,
-            })
-    return results
+        end = matches[i + 1].start() if i + 1 < len(matches) else min(len(text), m.start() + 1600)
+        block = _clean(text[m.start():end], rid)
+        ep = _path(block)
+        rows.append({"id": rid, "type": _rtype(rid), "feature": _feature(block, ep), "scenario": block[:260], "actions": "Use the browser UI actions described by this requirement.", "expected": block[:500], "endpoint": ep, "base_url": base})
+    if rows:
+        return rows
+    paths = list(dict.fromkeys(_path(p) for p in PATH_RE.findall(text))) or ["/"]
+    return [{"id": f"FR-AUTO-{i:02d}", "type": "Functional", "feature": _feature("", p), "scenario": f"Verify {p} loads and behaves as described.", "actions": f"Navigate to {p} and interact with visible controls.", "expected": f"{p} loads with required heading/content and controls.", "endpoint": p, "base_url": base} for i, p in enumerate(paths, 1)]
 
 
-def _extract_json_array(raw: str) -> List[Dict[str, str]]:
-    cleaned = normalize_requirement_json(str(raw))
+def _json_array(raw: str) -> List[Dict[str, str]]:
+    txt = normalize_requirement_json(str(raw))
     try:
-        obj = ast.literal_eval(cleaned)
+        obj = ast.literal_eval(txt)
         if isinstance(obj, list) and obj and isinstance(obj[0], dict) and "text" in obj[0]:
-            cleaned = normalize_requirement_json(obj[0]["text"])
+            txt = normalize_requirement_json(obj[0]["text"])
     except Exception:
         pass
     try:
-        data = json.loads(cleaned)
-        if isinstance(data, list):
-            return data
+        data = json.loads(txt)
     except Exception:
-        pass
-    match = re.search(r"\[\s*\{.*\}\s*\]", cleaned, re.S)
-    if match:
-        return json.loads(match.group(0))
-    raise RuntimeError("Agent A returned invalid JSON")
+        m = re.search(r"\[\s*\{.*\}\s*\]", txt, re.S)
+        data = json.loads(m.group(0)) if m else []
+    if not isinstance(data, list):
+        raise RuntimeError("Agent A returned invalid JSON array")
+    return data
 
 
 def _normalise(items: List[Dict[str, str]], text: str) -> List[Dict[str, str]]:
-    base = _base_url(text)
-    seen, out = set(), []
-    for idx, req in enumerate(items, 1):
-        rid = str(req.get("id") or f"FR-AUTO-{idx:02d}").upper().strip()
+    base, seen, out = _base_url(text), set(), []
+    for i, r in enumerate(items, 1):
+        rid = _clean(r.get("id") or f"FR-AUTO-{i:02d}").upper()
         if rid in seen:
             continue
         seen.add(rid)
-        endpoint = str(req.get("endpoint") or _path_near(" ".join(map(str, req.values())))).strip() or "/"
-        if not endpoint.startswith("/"):
-            endpoint = "/" + endpoint
-        out.append({
-            "id": rid,
-            "type": str(req.get("type") or _classify_type(rid)),
-            "feature": str(req.get("feature") or _feature_from_text(str(req), endpoint)),
-            "scenario": str(req.get("scenario") or req.get("text") or req.get("expected") or "")[:800],
-            "actions": str(req.get("actions") or "Use UI actions described by the SRS."),
-            "expected": str(req.get("expected") or req.get("scenario") or "Requirement must be satisfied."),
-            "endpoint": endpoint.rstrip("/") if endpoint != "/" else "/",
-            "base_url": str(req.get("base_url") or base).rstrip("/"),
-        })
+        ep = str(r.get("endpoint") or _path(" ".join(map(str, r.values())))).strip() or "/"
+        ep = ("/" + ep if not ep.startswith("/") else ep).rstrip("/") or "/"
+        scenario = _clean(r.get("scenario") or r.get("text") or r.get("expected"), rid)
+        expected = _clean(r.get("expected") or scenario or "Requirement must be satisfied.", rid)
+        out.append({"id": rid, "type": str(r.get("type") or _rtype(rid)), "feature": _clean(r.get("feature") or _feature(str(r), ep), rid)[:120], "scenario": scenario[:800], "actions": _clean(r.get("actions") or "Use UI actions described by the SRS.", rid)[:800], "expected": expected[:1200], "endpoint": ep, "base_url": str(r.get("base_url") or base).rstrip("/")})
     return out
 
 
 def extract_requirements(pdf_path: str) -> List[Dict[str, str]]:
-    text = read_pdf_text(pdf_path)
-    fallback = _fallback_requirements(text)
+    text, fallback = read_pdf_text(pdf_path), None
+    fallback = _fallback(text)
     if not ai_status()["ready"]:
         return _normalise(fallback, text)
-
-    retriever = build_retriever(pdf_path)
-    context = retrieve_context(retriever, "FR NFR testable requirements scenarios endpoints expected behavior")
     prompt = f"""
-You are Agent A. Extract ALL testable requirements from this SRS.
-Return ONLY a valid JSON array. Each item must contain exactly these keys:
-id, type, feature, scenario, actions, expected, endpoint, base_url.
-Keep SRS IDs such as FR-... and NFR-... exactly when present.
-Do not omit edge cases. Do not invent requirements.
-
-SRS excerpt:
-{context}
-
-Full requirement IDs found by deterministic scan:
-{[r['id'] for r in fallback]}
+You are Agent A. Extract ALL testable requirements from this SRS. Return ONLY a valid JSON array.
+Each item must contain exactly: {', '.join(KEYS)}. Keep SRS IDs exactly. Do not invent requirements.
+SRS excerpt:\n{retrieve_context(build_retriever(pdf_path), 'FR NFR testable requirements scenarios endpoints expected behavior')}
+Deterministic IDs found: {[r['id'] for r in fallback]}
 """
     try:
-        ai_items = _normalise(_extract_json_array(invoke_ai(prompt)), text)
-        if len(ai_items) >= max(1, int(len(fallback) * 0.8)):
-            return ai_items
+        ai_rows = _normalise(_json_array(invoke_ai(prompt)), text)
+        return ai_rows if len(ai_rows) >= max(1, int(len(fallback) * 0.8)) else _normalise(fallback, text)
     except Exception:
-        pass
-    return _normalise(fallback, text)
+        return _normalise(fallback, text)
