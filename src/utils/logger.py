@@ -38,24 +38,27 @@ def get_logger(name: str = "AgenticAITester") -> logging.Logger:
     return logger
 
 
-
 def reset_logger_file() -> logging.Logger:
-    """Recreate the file handler after reports/ has been cleaned."""
+    """Recreate the file handler and overwrite reports/workflow.log."""
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+
     log = logging.getLogger("AgenticAITester")
+
     for handler in list(log.handlers):
         if isinstance(handler, logging.FileHandler):
             log.removeHandler(handler)
             handler.close()
+
     formatter = logging.Formatter(
         fmt="%(asctime)s | %(levelname)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-    file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
+
+    file_handler = logging.FileHandler(LOG_FILE, mode="w", encoding="utf-8")
     file_handler.setFormatter(formatter)
     file_handler.setLevel(logging.INFO)
+
     log.addHandler(file_handler)
     return log
-
 
 logger = get_logger()

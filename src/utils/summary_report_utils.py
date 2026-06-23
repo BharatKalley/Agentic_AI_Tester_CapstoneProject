@@ -9,8 +9,8 @@ from typing import Any, Dict, List
 from src.utils.ai_client import ai_status
 from src.utils.logger import logger
 
-MASTER_MD = "reports/MASTER_DEMO_REPORT.md"
-MASTER_JSON = "reports/master_report.json"
+FINAL_MD = "reports/FINAL_REPORT.md"
+FINAL_JSON = "reports/final_report.json"
 
 
 def clean(value: Any, limit: int = 240) -> str:
@@ -96,8 +96,8 @@ Generated: {generated_at}
 ## Final Outputs
 | File | Purpose |
 |---|---|
-| `reports/MASTER_DEMO_REPORT.md` | Evaluator-readable final report |
-| `reports/master_report.json` | Structured report data |
+| `reports/FINAL_REPORT.md` | Evaluator-readable final report |
+| `reports/final_report.json` | Structured report data |
 | `reports/workflow.log` | Timestamped Agent A/B/C/Executor logs |
 
 ## Architecture Compliance
@@ -159,7 +159,7 @@ Generated: {generated_at}
 {result_rows(results)}
 """
     report = {"generated_at": generated_at, "summary": s, "ai_status": status, "results": results}
-    Path(MASTER_MD).write_text(md, encoding="utf-8")
-    Path(MASTER_JSON).write_text(json.dumps(report, indent=2), encoding="utf-8")
-    logger.info("Final reports written: %s, %s", MASTER_MD, MASTER_JSON)
+    Path(FINAL_MD).write_text(md, encoding="utf-8")
+    Path(FINAL_JSON).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    logger.info("Final reports written: %s, %s", FINAL_MD, FINAL_JSON)
     return report

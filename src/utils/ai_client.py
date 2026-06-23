@@ -29,22 +29,38 @@ def load_environment() -> None:
             break
     load_dotenv(override=False)
 
-
-def ai_status() -> Dict[str, object]:
+def ai_status():
     load_environment()
-    enabled = os.getenv("USE_GEMINI", "true").strip().lower() in {"1", "true", "yes", "on"}
-    key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+
+    enabled = os.getenv("USE_GEMINI", "true").lower() == "true"
+    key = (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
     model = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
+
+    if not enabled:
+        return {
+            "provider": "Gemini through LangChain",
+            "enabled": False,
+            "model": model,
+            "ready": False,
+            "reason": "USE_GEMINI=false",
+        }
+
+    if not key:
+        return {
+            "provider": "Gemini through LangChain",
+            "enabled": True,
+            "model": model,
+            "ready": False,
+            "reason": "API key missing",
+        }
+
     return {
         "provider": "Gemini through LangChain",
-        "enabled": enabled,
+        "enabled": True,
         "model": model,
-        "ready": bool(enabled and key),
-        "reason": "Ready" if enabled and key else (
-            "USE_GEMINI=false" if not enabled else "GOOGLE_API_KEY/GEMINI_API_KEY missing"
-        ),
+        "ready": True,
+        "reason": "Ready",
     }
-
 
 def get_llm():
     load_environment()

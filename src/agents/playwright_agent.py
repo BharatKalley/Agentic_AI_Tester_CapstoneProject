@@ -110,23 +110,6 @@ test('{name}', async ({{ page }}) => {{
 }});
 """
 
-
-# def generate_playwright_script(requirement: Dict[str, str], feedback: str = "") -> str:
-#     script = _template(requirement)
-#     if script is None and ai_status()["ready"]:
-#         prompt = f"""
-# Generate one executable Playwright TypeScript test. Return ONLY code.
-# Requirement: {requirement}
-# Agent C feedback: {feedback or 'None'}
-# Rules: use {IMPORT}; use page.goto(endpoint path only); use stable locators; no markdown; no waitForTimeout.
-# """
-#         script = extract_code(invoke_ai(prompt))
-#     script = extract_code(script or "")
-#     missing = [x for x in ["@playwright/test", "test(", "page.goto", "expect("] if x not in script]
-#     if missing:
-#         raise ValueError(f"Agent B returned invalid Playwright code. Missing: {missing}")
-#     return script
-
 def generate_playwright_script(requirement: Dict[str, str], feedback: str = "") -> str:
     script = ""
 
